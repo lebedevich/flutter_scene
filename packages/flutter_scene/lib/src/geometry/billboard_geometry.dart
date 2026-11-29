@@ -109,19 +109,39 @@ enum BillboardFacing {
 /// The batch is the backing primitive for sprites, impostors, and the
 /// particle sprite renderer.
 /// {@category Geometry}
+/// The corners of a `disc` billboard, counterclockwise: the unit quad with
+/// its corners cut along `|x| + |y| = 0.75`. The cut edges stay 0.53 from
+/// the center, outside the inscribed circle of radius 0.5.
+@visibleForTesting
+const List<(double, double)> billboardDiscCorners = [
+  (0.25, -0.5), (0.5, -0.25), (0.5, 0.25), (0.25, 0.5), //
+  (-0.25, 0.5), (-0.5, 0.25), (-0.5, -0.25), (-0.25, -0.5),
+];
+
 class BillboardGeometry extends Geometry {
   @override
   bool get emitsStandardVaryings => false;
 
   /// Creates a billboard batch sized for up to [capacity] instances.
-  BillboardGeometry({this.capacity = 256})
+  ///
+  /// With [disc], each billboard is an octagon instead of the full quad: the
+  /// quad with its corners cut along `|x| + |y| = 0.75`. Use it for sprites
+  /// whose texture is round and fully transparent outside the inscribed
+  /// circle (soft puffs, glows). The cut stays 0.03 outside that circle, so
+  /// no sampled texel with any coverage is lost, and 1/8 of each billboard's
+  /// fragments are never shaded or blended.
+  BillboardGeometry({this.capacity = 256, this.disc = false})
     : assert(capacity > 0),
       _instanceData = Float32List(capacity * floatsPerInstance) {
     setVertexShader(baseShaderLibrary['BillboardVertex']!);
-    final quad = _sharedQuad();
-    setVertices(quad.vertices, _kQuadVertexCount);
-    setIndices(quad.indices, gpu.IndexType.int16);
+    final shape = disc ? _sharedDisc() : _sharedQuad();
+    setVertices(shape.vertices, disc ? _kDiscVertexCount : _kQuadVertexCount);
+    setIndices(shape.indices, gpu.IndexType.int16);
   }
+
+  /// Whether billboards are drawn as corner-cut octagons (see the
+  /// constructor) rather than full quads.
+  final bool disc;
 
   /// The number of floats per instance in [instanceData]: center (3), size
   /// (2), rotation (1), color (4), flipbook frame (1), velocity (3).
@@ -329,7 +349,11 @@ class BillboardGeometry extends Geometry {
   @override
   void draw(gpu.RenderPass pass, {int instanceCount = 1}) {
     if (_instanceCount == 0) return;
-    drawIndexedCompat(pass, _kQuadIndexCount, instanceCount: _instanceCount);
+    drawIndexedCompat(
+      pass,
+      disc ? _kDiscIndexCount : _kQuadIndexCount,
+      instanceCount: _instanceCount,
+    );
   }
 
   static double _facingValue(BillboardFacing facing) => switch (facing) {
@@ -374,6 +398,44 @@ class BillboardGeometry extends Geometry {
     );
     _quad = quad;
     return quad;
+  }
+
+  // The static corner-cut octagon for [disc] batches, same slot 0 layout as
+  // the quad: corner.xy in [-0.5, 0.5], then the uv that corner has on the
+  // quad. A fan of six triangles from the first vertex.
+  static const int _kDiscVertexCount = 8;
+  static const int _kDiscIndexCount = 18;
+  static ({gpu.BufferView vertices, gpu.BufferView indices})? _disc;
+
+  static ({gpu.BufferView vertices, gpu.BufferView indices}) _sharedDisc() {
+    final cached = _disc;
+    if (cached != null) return cached;
+    final verts = Float32List.fromList(<double>[
+      for (final (x, y) in billboardDiscCorners) ...[x, y, x + 0.5, 0.5 - y],
+    ]);
+    final indices = Uint16List.fromList(<int>[
+      for (var i = 1; i < _kDiscVertexCount - 1; i++) ...[0, i, i + 1],
+    ]);
+    final vBuffer = gpu.gpuContext.createDeviceBufferWithCopy(
+      ByteData.sublistView(verts),
+    );
+    final iBuffer = gpu.gpuContext.createDeviceBufferWithCopy(
+      ByteData.sublistView(indices),
+    );
+    final disc = (
+      vertices: gpu.BufferView(
+        vBuffer,
+        offsetInBytes: 0,
+        lengthInBytes: verts.lengthInBytes,
+      ),
+      indices: gpu.BufferView(
+        iBuffer,
+        offsetInBytes: 0,
+        lengthInBytes: indices.lengthInBytes,
+      ),
+    );
+    _disc = disc;
+    return disc;
   }
 }
 
