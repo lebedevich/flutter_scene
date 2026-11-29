@@ -11,7 +11,6 @@ import 'package:flutter_scene/src/render/render_scene.dart';
 import 'package:flutter_scene/src/render/shadow_atlas_layout.dart';
 import 'package:flutter_scene/src/render/shadow_cache.dart';
 import 'package:flutter_scene/src/render/shadow_encoder.dart';
-import 'package:flutter_scene/src/render/frame_transients.dart';
 import 'package:flutter_scene/src/render/spot_shadow.dart';
 import 'package:flutter_scene/src/shaders.dart';
 import 'package:flutter_scene/src/scene_encoder.dart'
@@ -210,6 +209,9 @@ class ShadowPass extends RenderGraphPass {
   String get name => 'ShadowPass';
 
   @override
+  bool get recordsIntoFrameCommands => true;
+
+  @override
   void execute(RenderGraphContext context) {
     final shared = _shared;
     final sharedAtlas = shared?.atlas;
@@ -264,7 +266,7 @@ class ShadowPass extends RenderGraphPass {
         depthClearValue: 1.0,
       ),
     );
-    final commandBuffer = gpu.gpuContext.createCommandBuffer();
+    final commandBuffer = context.commandBuffer();
     final renderPass = commandBuffer.createRenderPass(target);
 
     // Each tile renders into its own square of the atlas. The viewport
@@ -379,7 +381,7 @@ class ShadowPass extends RenderGraphPass {
       }
     }
 
-    rendererSubmissions.submit(commandBuffer);
+    context.submit(commandBuffer);
     context.blackboard.set(kShadowMapBlackboardKey, color);
     context.blackboard.set(kShadowAtlasLayoutBlackboardKey, layout);
     final spotFrame = _spotShadows;
@@ -417,7 +419,7 @@ class ShadowPass extends RenderGraphPass {
   /// composite below reads the fresh content.
   void _renderStaticTiles(RenderGraphContext context, ShadowCachePlan plan) {
     for (final refresh in plan.refreshes) {
-      final commandBuffer = gpu.gpuContext.createCommandBuffer();
+      final commandBuffer = context.commandBuffer();
       final entry = refresh.entry;
       entry.tile ??= gpu.gpuContext.createTexture(
         gpu.StorageMode.devicePrivate,
@@ -457,7 +459,7 @@ class ShadowPass extends RenderGraphPass {
       final deferred = deferredPipelineBuilds;
       _renderScene.cull(encoder.frustum, encoder.submitCulled);
       encoder.flush();
-      rendererSubmissions.submit(commandBuffer);
+      context.submit(commandBuffer);
       // A sliced warm-up skipped some of its casters, so render it again on
       // the next frame rather than reuse it.
       if (deferredPipelineBuilds > deferred) entry.hasContent = false;

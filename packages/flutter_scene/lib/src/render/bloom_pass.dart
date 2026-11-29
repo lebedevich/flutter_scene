@@ -10,7 +10,6 @@ import 'package:flutter_scene/src/post_process/post_process.dart';
 import 'package:flutter_scene/src/render/render_graph.dart';
 import 'package:flutter_scene/src/render/scene_pass.dart';
 import 'package:flutter_scene/src/shaders.dart';
-import 'package:flutter_scene/src/render/frame_transients.dart';
 import 'package:flutter_scene/src/scene_encoder.dart' show resolvePipeline;
 import 'package:flutter_scene/src/render/uniform_slots.dart';
 
@@ -123,8 +122,9 @@ class BloomPass extends RenderGraphPass {
   final BloomSettings _settings;
 
   // The whole chain (prefilter, downsamples, upsamples, lens flare) records
-  // into this one command buffer and is submitted once at the end of
-  // [execute]. Each pass used to submit its own buffer: on a tiled GLES GPU
+  // into this one command buffer: the frame's shared one when the graph hands
+  // it out, else its own, submitted at the end of [execute]. Each pass used
+  // to submit its own buffer: on a tiled GLES GPU
   // (Adreno 506) every submission is a flush of its own, and the chain's ten
   // tiny passes cost more in submissions than in pixels (17.5 ms of a 48 ms
   // frame, nearly the same at 4x the pixels). Passes still run in order, so
@@ -162,11 +162,14 @@ class BloomPass extends RenderGraphPass {
   String get name => 'BloomPass';
 
   @override
+  bool get recordsIntoFrameCommands => true;
+
+  @override
   void execute(RenderGraphContext context) {
     final scene = context.blackboard.require<gpu.Texture>(
       kSceneColorBlackboardKey,
     );
-    _commandBuffer = gpu.gpuContext.createCommandBuffer();
+    _commandBuffer = context.commandBuffer();
 
     // Allocate the downsample chain at successively halved resolutions,
     // starting from a resolution-capped base so the bloom's on-screen spread
@@ -273,7 +276,7 @@ class BloomPass extends RenderGraphPass {
       result = composite;
     }
 
-    rendererSubmissions.submit(_commandBuffer!);
+    context.submit(_commandBuffer!);
     _commandBuffer = null;
     context.blackboard.set(kBloomTextureBlackboardKey, result);
   }

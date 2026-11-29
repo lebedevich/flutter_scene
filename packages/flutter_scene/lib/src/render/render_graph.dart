@@ -442,10 +442,14 @@ class TransientTexturePool {
 /// executes.
 ///
 /// Carries the frame's transient-uniform allocator (shared by all
-/// passes), the [TransientTexturePool], and the [Blackboard]. Each pass
-/// creates and submits its own `gpu.CommandBuffer` — Flutter GPU's
-/// `RenderPass` holds a live command encoder, so a command buffer can
-/// host only one render pass at a time. Scene-specific inputs (camera,
+/// passes), the [TransientTexturePool], and the [Blackboard]. Passes take
+/// their `gpu.CommandBuffer` from [commandBuffer] and hand it back to
+/// [submit]: when every pass of the graph records into one frame buffer
+/// ([RenderGraphPass.recordsIntoFrameCommands]), that is [frameCommands],
+/// submitted once by [RenderGraph.execute]; otherwise each pass gets and
+/// submits its own. Flutter GPU's `RenderPass` holds a live command
+/// encoder, so a command buffer hosts one render pass at a time, one after
+/// another. Scene-specific inputs (camera,
 /// scene root, lights, the final swapchain target) are supplied to
 /// individual passes through their constructors rather than this generic
 /// context.
@@ -454,11 +458,30 @@ class RenderGraphContext {
     required this.transientsBuffer,
     required this.texturePool,
     required this.blackboard,
+    this.frameCommands,
   });
 
   final TransientWriter transientsBuffer;
   final TransientTexturePool texturePool;
   final Blackboard blackboard;
+
+  /// The frame's shared command buffer, or null when each pass submits its
+  /// own. Every submission is a flush of its own on a tiled GLES GPU, and on
+  /// a Redmi 7 (Adreno 506) the frame's handful of submissions showed up in
+  /// the raster thread's time.
+  final gpu.CommandBuffer? frameCommands;
+
+  /// The command buffer a pass records into: [frameCommands], or a new one.
+  gpu.CommandBuffer commandBuffer() =>
+      frameCommands ?? gpu.gpuContext.createCommandBuffer();
+
+  /// Submits [commands] unless it is [frameCommands], which the graph
+  /// submits after its last pass. Passes keep their order either way.
+  void submit(gpu.CommandBuffer commands) {
+    if (!identical(commands, frameCommands)) {
+      rendererSubmissions.submit(commands);
+    }
+  }
 }
 
 /// A single unit of rendering work in a [RenderGraph].
@@ -479,6 +502,14 @@ abstract class RenderGraphPass {
   /// Records and submits this pass's work, using [context] for transient
   /// uniforms / attachments and to read/publish cross-pass handles.
   void execute(RenderGraphContext context);
+
+  /// Whether this pass takes every command buffer from
+  /// [RenderGraphContext.commandBuffer] and hands it to
+  /// [RenderGraphContext.submit]. The graph shares one buffer across a frame
+  /// only when all of its passes do: a pass that submits a buffer of its own
+  /// would otherwise run on the GPU before the earlier passes' unsubmitted
+  /// work.
+  bool get recordsIntoFrameCommands => false;
 }
 
 /// An ordered list of [RenderGraphPass]es executed once per frame.
@@ -518,6 +549,13 @@ class RenderGraph {
     // An observer that also records draws gets the encoders' draw context
     // and every uniform emplacement for the frame.
     final recorder = observer is DrawRecorder ? observer as DrawRecorder : null;
+    // One command buffer for the frame when every pass records into it. A
+    // capture (observer) keeps a buffer per pass: it copies textures at pass
+    // boundaries, which needs each pass's work submitted.
+    final shareCommands =
+        observer == null &&
+        _passes.isNotEmpty &&
+        _passes.every((pass) => pass.recordsIntoFrameCommands);
     final context = RenderGraphContext(
       transientsBuffer: recorder == null
           ? transientsBuffer
@@ -526,6 +564,9 @@ class RenderGraph {
       blackboard: observer == null
           ? _blackboard
           : _RecordingBlackboard(_blackboard, observer),
+      frameCommands: shareCommands
+          ? gpu.gpuContext.createCommandBuffer()
+          : null,
     );
     final timeline = RenderStats.timelineEvents;
     final stopwatch = Stopwatch();
@@ -565,6 +606,9 @@ class RenderGraph {
       if (profileRendering) {
         _profile.add(pass.name, elapsed, trackMax: true);
       }
+    }
+    if (context.frameCommands case final commands?) {
+      rendererSubmissions.submit(commands);
     }
     if (profileRendering) {
       final snapshot = _profile.endSample();

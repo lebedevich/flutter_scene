@@ -213,6 +213,9 @@ class ScenePass extends RenderGraphPass {
   @override
   String get name => 'ScenePass';
 
+  @override
+  bool get recordsIntoFrameCommands => true;
+
   /// Whether draws in this pass suppress planar reflection sampling (the
   /// pass is itself a planar capture, which must not recurse).
   @visibleForTesting
@@ -420,7 +423,7 @@ class ScenePass extends RenderGraphPass {
       compiledOutLightingFeatures,
     );
 
-    final commandBuffer = gpu.gpuContext.createCommandBuffer();
+    final commandBuffer = context.commandBuffer();
     final renderPass = commandBuffer.createRenderPass(target);
 
     // Draw the background first, behind the geometry. It writes no depth, so
@@ -486,7 +489,7 @@ class ScenePass extends RenderGraphPass {
           flushWatch!.elapsedMicroseconds,
         );
       }
-      rendererSubmissions.submit(commandBuffer);
+      context.submit(commandBuffer);
       _encodeDisplayReferredLayer(context, encoder, depth, width, height);
       if (ssaoMap != null) context.texturePool.releaseScoped(ssaoMap);
       context.blackboard.set(kSceneColorBlackboardKey, hdrColor);
@@ -506,7 +509,7 @@ class ScenePass extends RenderGraphPass {
     if (!encoder.hasPendingTranslucent) {
       _encodeDebugOverlays(renderPass, context.transientsBuffer, encoder);
     }
-    rendererSubmissions.submit(commandBuffer);
+    context.submit(commandBuffer);
 
     var currentColor = hdrColor;
     var nextColor = alternateColor!;
@@ -583,7 +586,7 @@ class ScenePass extends RenderGraphPass {
           depthClearValue: depthRasterOf(_camera).clearDepth,
         ),
       );
-      final translucentCommands = gpu.gpuContext.createCommandBuffer();
+      final translucentCommands = context.commandBuffer();
       final translucentPass = translucentCommands.createRenderPass(
         translucentTarget,
       );
@@ -602,7 +605,7 @@ class ScenePass extends RenderGraphPass {
           encoder,
         );
       }
-      rendererSubmissions.submit(translucentCommands);
+      context.submit(translucentCommands);
 
       final completedColor = nextColor;
       nextColor = currentColor;
@@ -671,7 +674,7 @@ class ScenePass extends RenderGraphPass {
       attachment.resolveTexture = layer;
       attachment.storeAction = gpu.StoreAction.multisampleResolve;
     }
-    final commands = gpu.gpuContext.createCommandBuffer();
+    final commands = context.commandBuffer();
     final pass = commands.createRenderPass(
       gpu.RenderTarget.singleColor(
         attachment,
@@ -684,7 +687,7 @@ class ScenePass extends RenderGraphPass {
       ),
     );
     encoder.flushDisplayReferred(pass);
-    rendererSubmissions.submit(commands);
+    context.submit(commands);
 
     context.blackboard.set(kDisplayReferredBlackboardKey, layer);
   }
@@ -934,7 +937,7 @@ class ScenePass extends RenderGraphPass {
       previous = mip;
     }
 
-    final commandBuffer = gpu.gpuContext.createCommandBuffer();
+    final commandBuffer = context.commandBuffer();
     final pass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: atlas)),
     );
@@ -963,7 +966,7 @@ class ScenePass extends RenderGraphPass {
       );
       drawCompat(pass, 6);
     }
-    rendererSubmissions.submit(commandBuffer);
+    context.submit(commandBuffer);
   }
 
   void _encodeTransmissionDownsample(
@@ -971,7 +974,7 @@ class ScenePass extends RenderGraphPass {
     gpu.Texture source,
     gpu.Texture target,
   ) {
-    final commandBuffer = gpu.gpuContext.createCommandBuffer();
+    final commandBuffer = context.commandBuffer();
     final pass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: target)),
     );
@@ -996,6 +999,6 @@ class ScenePass extends RenderGraphPass {
       context.transientsBuffer.emplace(ByteData.sublistView(filterInfo)),
     );
     drawCompat(pass, 6);
-    rendererSubmissions.submit(commandBuffer);
+    context.submit(commandBuffer);
   }
 }
