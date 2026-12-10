@@ -107,6 +107,27 @@ ui.Size bloomBaseSize(ui.Size dimension, {double? reference}) {
   return ui.Size(width, height);
 }
 
+/// Whether the bloom chain may record all of its passes into one command
+/// buffer and submit once.
+///
+/// Flutter GPU begins a render pass when it is created, and Impeller's Metal
+/// and Vulkan backends open the pass's encoder right then and close it only
+/// at submit. A second pass on the same buffer therefore begins inside the
+/// first: Apple's GPU driver aborts in `renderCommandEncoderWithDescriptor:`,
+/// and Vulkan forbids `vkCmdBeginRenderPass` inside a render pass. Impeller's
+/// GLES backend replays its passes at submit, and the web backends end a pass
+/// when the next one starts, so there one buffer is sound.
+///
+/// Flutter GPU does not name its backend. [arrayTextures] stands in for it on
+/// Android: since Flutter 3.50 the GLES backend alone reports none (an older
+/// engine reports none on Vulkan too).
+@visibleForTesting
+bool bloomSharesCommandBuffer({
+  required bool web,
+  required TargetPlatform platform,
+  required bool arrayTextures,
+}) => web || (platform == TargetPlatform.android && !arrayTextures);
+
 /// Builds the bloom texture: a soft-knee threshold of the HDR scene color
 /// blurred through a downsample/upsample mip chain. Reads the scene color
 /// from the blackboard and publishes the result under
@@ -122,14 +143,21 @@ class BloomPass extends RenderGraphPass {
   final ui.Size _dimensions;
   final BloomSettings _settings;
 
-  // The whole chain (prefilter, downsamples, upsamples, lens flare) records
-  // into this one command buffer and is submitted once at the end of
-  // [execute]. Each pass used to submit its own buffer: on a tiled GLES GPU
+  // Where [bloomSharesCommandBuffer] allows it, the whole chain (prefilter,
+  // downsamples, upsamples, lens flare) records into this one command buffer
+  // and is submitted once at the end of [execute]. On a tiled GLES GPU
   // (Adreno 506) every submission is a flush of its own, and the chain's ten
   // tiny passes cost more in submissions than in pixels (17.5 ms of a 48 ms
   // frame, nearly the same at 4x the pixels). Passes still run in order, so
   // each one reads what the previous one wrote; the result is unchanged.
+  // Elsewhere this stays null and each pass submits a buffer of its own.
   gpu.CommandBuffer? _commandBuffer;
+
+  static final bool _sharesCommandBuffer = bloomSharesCommandBuffer(
+    web: kIsWeb,
+    platform: defaultTargetPlatform,
+    arrayTextures: gpu.supportsTextureArrays,
+  );
 
   static final gpu.Shader _vertexShader =
       baseShaderLibrary['FullscreenVertex']!;
@@ -166,7 +194,9 @@ class BloomPass extends RenderGraphPass {
     final scene = context.blackboard.require<gpu.Texture>(
       kSceneColorBlackboardKey,
     );
-    _commandBuffer = gpu.gpuContext.createCommandBuffer();
+    _commandBuffer = _sharesCommandBuffer
+        ? gpu.gpuContext.createCommandBuffer()
+        : null;
 
     // Allocate the downsample chain at successively halved resolutions,
     // starting from a resolution-capped base so the bloom's on-screen spread
@@ -273,7 +303,8 @@ class BloomPass extends RenderGraphPass {
       result = composite;
     }
 
-    rendererSubmissions.submit(_commandBuffer!);
+    final shared = _commandBuffer;
+    if (shared != null) rendererSubmissions.submit(shared);
     _commandBuffer = null;
     context.blackboard.set(kBloomTextureBlackboardKey, result);
   }
@@ -287,7 +318,8 @@ class BloomPass extends RenderGraphPass {
     required ui.Size targetSize,
   }) {
     final flare = _settings.lensFlare;
-    final commandBuffer = _commandBuffer!;
+    final commandBuffer =
+        _commandBuffer ?? gpu.gpuContext.createCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: target)),
     );
@@ -320,6 +352,7 @@ class BloomPass extends RenderGraphPass {
       sampler: _linearClamp,
     );
     drawCompat(renderPass, 6);
+    if (_commandBuffer == null) rendererSubmissions.submit(commandBuffer);
   }
 
   // Thresholds [source] into the first mip. A source too large for the tap
@@ -361,7 +394,8 @@ class BloomPass extends RenderGraphPass {
     ui.Size targetSize, {
     required bool threshold,
   }) {
-    final commandBuffer = _commandBuffer!;
+    final commandBuffer =
+        _commandBuffer ?? gpu.gpuContext.createCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: target)),
     );
@@ -390,6 +424,7 @@ class BloomPass extends RenderGraphPass {
       sampler: _linearClamp,
     );
     drawCompat(renderPass, 6);
+    if (_commandBuffer == null) rendererSubmissions.submit(commandBuffer);
   }
 
   void _drawDownsample(
@@ -398,7 +433,8 @@ class BloomPass extends RenderGraphPass {
     required ui.Size sourceSize,
     required gpu.Texture target,
   }) {
-    final commandBuffer = _commandBuffer!;
+    final commandBuffer =
+        _commandBuffer ?? gpu.gpuContext.createCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: target)),
     );
@@ -420,6 +456,7 @@ class BloomPass extends RenderGraphPass {
       sampler: _linearClamp,
     );
     drawCompat(renderPass, 6);
+    if (_commandBuffer == null) rendererSubmissions.submit(commandBuffer);
   }
 
   // Tent-blurs [source] (the smaller mip) and adds [base] (the downsample one
@@ -434,7 +471,8 @@ class BloomPass extends RenderGraphPass {
     required gpu.Texture target,
     required ({double source, double base}) weights,
   }) {
-    final commandBuffer = _commandBuffer!;
+    final commandBuffer =
+        _commandBuffer ?? gpu.gpuContext.createCommandBuffer();
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: target)),
     );
@@ -462,6 +500,7 @@ class BloomPass extends RenderGraphPass {
       sampler: _linearClamp,
     );
     drawCompat(renderPass, 6);
+    if (_commandBuffer == null) rendererSubmissions.submit(commandBuffer);
   }
 
   static final gpu.SamplerOptions _linearClamp = gpu.SamplerOptions(
