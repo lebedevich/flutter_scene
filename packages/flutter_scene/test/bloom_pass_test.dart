@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter_scene/scene.dart' show BloomSettings;
 import 'package:flutter_scene/src/render/bloom_pass.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +28,31 @@ void main() {
       }
     }
   });
+  test('the chain shares a command buffer only where passes end in turn', () {
+    bool shares(
+      TargetPlatform platform, {
+      bool web = false,
+      bool arrays = true,
+    }) => bloomSharesCommandBuffer(
+      web: web,
+      platform: platform,
+      arrayTextures: arrays,
+    );
+    // Metal keeps every pass's encoder open until submit, and Apple's driver
+    // aborts on the second one, whatever the engine reports about arrays.
+    for (final arrays in [true, false]) {
+      expect(shares(TargetPlatform.iOS, arrays: arrays), isFalse);
+      expect(shares(TargetPlatform.macOS, arrays: arrays), isFalse);
+    }
+    // Android: GLES (no array textures) replays passes at submit, Vulkan
+    // begins them at once like Metal.
+    expect(shares(TargetPlatform.android, arrays: false), isTrue);
+    expect(shares(TargetPlatform.android), isFalse);
+    // The web backends end a pass when the next one starts.
+    expect(shares(TargetPlatform.iOS, web: true), isTrue);
+    expect(shares(TargetPlatform.android, web: true), isTrue);
+  });
+
   test('views sharing a reference size spread bloom alike', () {
     // A header, and a taller overlay the same character moves into.
     const header = ui.Size(820, 760);
