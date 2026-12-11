@@ -215,6 +215,10 @@
     "type": "fragment",
     "file": "shaders/flutter_scene_resolve.frag"
   },
+  "ResolveLiftedFragment": {
+    "type": "fragment",
+    "file": "shaders/flutter_scene_resolve_lifted.frag"
+  },
   "FxaaFragment": {
     "type": "fragment",
     "file": "shaders/flutter_scene_fxaa.frag"

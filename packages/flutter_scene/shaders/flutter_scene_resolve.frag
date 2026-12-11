@@ -279,27 +279,52 @@ void main() {
   // weighting, so antialiased edges composite exactly. Near zero alpha the
   // color fades over to the added light below.
   float coverage = clamp(alpha / kCoverageFloor, 0.0, 1.0);
-  vec3 resolved = vec3(0.0);
-  if (alpha > 0.0) {
-    resolved = alpha * Display(color * coverage + bloom, exposure, true);
-  }
+  bool covered = alpha > 0.0;
 
   // The uncovered part shows light added over the content behind the scene
   // (bloom, additive draws): its display-encoded increment over black,
   // which the premultiplied composite adds to that content.
-  if (alpha < kOpaque) {
-    vec3 added = bloom + light * ((1.0 - coverage) / (1.0 - alpha));
-    if (max(added.r, max(added.g, added.b)) > 0.0) {
+  vec3 added = alpha < kOpaque
+                   ? bloom + light * ((1.0 - coverage) / (1.0 - alpha))
+                   : vec3(0.0);
+  bool adds = max(added.r, max(added.g, added.b)) > 0.0;
+
+  // Grading and the LUT can lift black, which must not tint the content
+  // behind the scene, so the increment is taken over the display of black.
+  // Only a lift, a contrast below one, or a LUT shows black above zero
+  // (ResolvePass checks which, see resolveLiftsBlack), and only then does
+  // the pass draw with the FLUTTER_SCENE_RESOLVE_LIFTED_BLACK variant
+  // (flutter_scene_resolve_lifted.frag). Without it black is zero and its
+  // Display() is compiled out.
+  bool over_black =
+      resolve_info.grading_enabled > 0.5 || resolve_info.lut_params.x > 0.0;
+  vec3 black = vec3(0.0);
+#ifdef FLUTTER_SCENE_RESOLVE_LIFTED_BLACK
+  if (adds && over_black) {
+    black = Display(vec3(0.0), exposure, false);
+  }
+#endif
+
+  // Nearly every pixel is either fully covered or empty, so it needs one
+  // Display(): of its surface, or of the light added over the background.
+  // That one runs for every pixel, outside any branch, on whichever input
+  // applies; only a partly covered pixel runs a second. Each inlined copy
+  // of Display() behind its own branch slows the whole shader on mobile
+  // GPUs, even for a pixel that takes one branch: with three, an Adreno 506
+  // (OpenGL ES) drew a bloomed frame about 9% slower.
+  vec3 shown =
+      Display(covered ? color * coverage + bloom : added, exposure, covered);
+  vec3 resolved = vec3(0.0);
+  if (covered) {
+    resolved = alpha * shown;
+    if (adds) {
       vec3 increment = Display(added, exposure, false);
-      // Grading and the LUT can lift black, which must not tint the
-      // content behind the scene.
-      if (resolve_info.grading_enabled > 0.5 ||
-          resolve_info.lut_params.x > 0.0) {
-        increment =
-            max(increment - Display(vec3(0.0), exposure, false), vec3(0.0));
-      }
-      resolved += (1.0 - alpha) * increment;
+      resolved += (1.0 - alpha) *
+                  (over_black ? max(increment - black, vec3(0.0)) : increment);
     }
+  } else if (adds) {
+    resolved = (1.0 - alpha) *
+               (over_black ? max(shown - black, vec3(0.0)) : shown);
   }
 
   frag_color = vec4(resolved, alpha);

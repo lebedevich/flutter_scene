@@ -8,6 +8,24 @@ import 'package:flutter_scene/src/tone_mapping.dart';
 /// of four floats each.
 const int kResolveInfoFloatCount = 48;
 
+/// Whether the resolve pass shows black above zero under [grading].
+///
+/// From black, only a lift (scaled by the gain), a contrast below one, or a
+/// LUT raise the color. Every tone mapping operator, the vignette, and the
+/// sRGB encoding keep zero at zero. The resolve pass then draws with the
+/// shader variant that subtracts the display of black from light added over
+/// the content behind the scene; otherwise that term is zero and the
+/// variant without it is faster.
+bool resolveLiftsBlack(ColorGradingSettings grading) {
+  if (grading.lut != null && grading.lutBlend > 0.0) return true;
+  if (!grading.enabled) return false;
+  final lift = grading.lift, gain = grading.gain;
+  return grading.contrast < 1.0 ||
+      gain.x * lift.x > 0.0 ||
+      gain.y * lift.y > 0.0 ||
+      gain.z * lift.z > 0.0;
+}
+
 /// Packs the resolve pass's `ResolveInfo` uniform block.
 ///
 /// The layout matches the std140 block in `flutter_scene_resolve.frag`.
