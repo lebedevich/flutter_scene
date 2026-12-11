@@ -67,6 +67,35 @@ void main() {
     });
   });
 
+  group('resolveLiftsBlack', () {
+    test('a neutral or disabled grade keeps black at zero', () {
+      expect(resolveLiftsBlack(ColorGradingSettings()), isFalse);
+      expect(
+        resolveLiftsBlack(ColorGradingSettings()..enabled = true),
+        isFalse,
+      );
+      // Disabled grading ignores its controls.
+      expect(
+        resolveLiftsBlack(ColorGradingSettings()..contrast = 0.5),
+        isFalse,
+      );
+    });
+
+    test('contrast lifts black only below one', () {
+      final grading = ColorGradingSettings()..enabled = true;
+      expect(resolveLiftsBlack(grading..contrast = 1.04), isFalse);
+      expect(resolveLiftsBlack(grading..contrast = 0.9), isTrue);
+    });
+
+    test('a lift raises black unless the gain cancels it', () {
+      final grading = ColorGradingSettings()..enabled = true;
+      expect(resolveLiftsBlack(grading..lift.setValues(0, 0.1, 0)), isTrue);
+      expect(resolveLiftsBlack(grading..gain.setValues(1, 0, 1)), isFalse);
+      // A negative lift only pushes black below zero, where it clamps.
+      expect(resolveLiftsBlack(grading..lift.setValues(-0.1, 0, 0)), isFalse);
+    });
+  });
+
   group('packResolveInfo', () {
     test('produces the std140 float count', () {
       final info = packResolveInfo(

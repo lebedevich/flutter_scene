@@ -63,8 +63,16 @@ class ResolvePass extends RenderGraphPass {
 
   static final gpu.Shader _vertexShader =
       baseShaderLibrary['FullscreenVertex']!;
-  static final gpu.Shader _fragmentShader =
+  static final gpu.Shader _plainFragmentShader =
       baseShaderLibrary['ResolveFragment']!;
+  static final gpu.Shader _liftedFragmentShader =
+      baseShaderLibrary['ResolveLiftedFragment']!;
+
+  // The variant that subtracts the display of black runs a third Display()
+  // in the shader, so it draws only when the grading lifts black.
+  gpu.Shader get _fragmentShader => resolveLiftsBlack(_postProcess.colorGrading)
+      ? _liftedFragmentShader
+      : _plainFragmentShader;
 
   // Two triangles of NDC positions covering the screen (6 vec2s).
   static final gpu.DeviceBuffer _quadBuffer = gpu.gpuContext
@@ -95,7 +103,8 @@ class ResolvePass extends RenderGraphPass {
     final renderPass = commandBuffer.createRenderPass(
       gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: _outputColor)),
     );
-    final pipeline = resolvePipeline(_vertexShader, _fragmentShader);
+    final fragmentShader = _fragmentShader;
+    final pipeline = resolvePipeline(_vertexShader, fragmentShader);
     renderPass.bindPipeline(pipeline);
     bindVertexBufferCompat(renderPass, _quadView, 6);
 
@@ -118,11 +127,11 @@ class ResolvePass extends RenderGraphPass {
       bloomEnabled: _postProcess.bloom.enabled && !_debugSkipsPost,
     );
     renderPass.bindUniform(
-      _fragmentShader.cachedUniformSlot('ResolveInfo'),
+      fragmentShader.cachedUniformSlot('ResolveInfo'),
       context.transientsBuffer.emplace(ByteData.sublistView(info)),
     );
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('scene_color'),
+      fragmentShader.cachedUniformSlot('scene_color'),
       hdrColor,
       sampler: gpu.SamplerOptions(
         minFilter: gpu.MinMagFilter.linear,
@@ -137,7 +146,7 @@ class ResolvePass extends RenderGraphPass {
       kBloomTextureBlackboardKey,
     );
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('bloom_color'),
+      fragmentShader.cachedUniformSlot('bloom_color'),
       Material.whitePlaceholder(bloomTexture),
       sampler: samplerOrPlaceholder(
         bloomTexture,
@@ -156,7 +165,7 @@ class ResolvePass extends RenderGraphPass {
         context.blackboard.get<gpu.Texture>(kAutoExposureFactorBlackboardKey) ??
         Material.getWhitePlaceholderTexture();
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('exposure_factor'),
+      fragmentShader.cachedUniformSlot('exposure_factor'),
       exposureFactor,
       sampler: gpu.SamplerOptions(
         minFilter: gpu.MinMagFilter.nearest,
@@ -169,7 +178,7 @@ class ResolvePass extends RenderGraphPass {
     // set (lut_params.x stays 0 and the sample is skipped).
     final gradingLut = _postProcess.colorGrading.lut?.texture;
     renderPass.bindTexture(
-      _fragmentShader.cachedUniformSlot('grading_lut'),
+      fragmentShader.cachedUniformSlot('grading_lut'),
       Material.whitePlaceholder(gradingLut),
       sampler: samplerOrPlaceholder(
         gradingLut,
